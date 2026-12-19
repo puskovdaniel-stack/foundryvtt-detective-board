@@ -80,7 +80,7 @@ export const DBStore = {
     if (!this.canEdit(board)) throw new Error("Недостаточно прав для изменения доски.");
     const p = cardPosition(this.cards(board).length);
     const data = {
-      type: input.type || "note", description: String(input.description ?? "").slice(0, 10000),
+      type: input.type || "note", description: String(input.description ?? ""),
       notes: String(input.notes ?? "").slice(0, 10000), image: String(input.image ?? "").slice(0, 2048),
       sourceUuid: input.sourceUuid || null,
       x: Number(input.x ?? p.x), y: Number(input.y ?? p.y), width: clamp(input.width ?? 230, 160, 620),

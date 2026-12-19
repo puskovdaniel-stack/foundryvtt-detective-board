@@ -180,4 +180,65 @@ BoardEditor.prototype.onPointerDown.call(gesture,{target,button:0,pointerId:77,c
 assert.equal(gesture.drag.type,'link');
 await BoardEditor.prototype.onPointerUp.call(gesture,{pointerId:77,clientX:150,clientY:170,type:'pointerup'});
 assert.deepEqual(connected,[alice.id,bob.id]);
+
+// Journal references in Items are expanded into a description snapshot on drop.
+const {journalLinksInItem,journalHtmlToText,linkedJournalTextFromItem}=await import('../src/journal-import.js');
+assert.deepEqual(journalLinksInItem({system:{description:{value:'<p>@UUID[JournalEntry.caseOne]{Case file}</p> @Embed[JournalEntry.caseOne.JournalEntryPage.pageB inline]' }}}),
+  ['JournalEntry.caseOne','JournalEntry.caseOne.JournalEntryPage.pageB']);
+assert.deepEqual(journalLinksInItem({system:{description:'<a class="content-link" data-uuid="JournalEntry.caseOne">File</a>'}}),['JournalEntry.caseOne']);
+assert.equal(journalHtmlToText('<h2>First</h2><p>Russian &amp; English<br>Next line</p>'),'First\nRussian & English\nNext line');
+const longBody='X'.repeat(12050);
+const journalPageA={documentName:'JournalEntryPage',uuid:'JournalEntry.caseOne.JournalEntryPage.pageA',id:'pageA',sort:1,
+  name:'First page',type:'text',text:{content:'<p>First sentence</p><p>Second sentence</p>'},
+  testUserPermission:()=>true};
+const journalPageB={documentName:'JournalEntryPage',uuid:'JournalEntry.caseOne.JournalEntryPage.pageB',id:'pageB',sort:2,
+  name:'Second page',type:'text',text:{content:'<p>'+longBody+'</p>'},
+  testUserPermission:()=>true};
+const journal={documentName:'JournalEntry',name:'Case file',uuid:'JournalEntry.caseOne',
+  pages:{contents:[journalPageB,journalPageA]},testUserPermission:()=>true};
+journalPageA.parent=journal;journalPageB.parent=journal;
+const resolveJournal=async uuid=>uuid===journal.uuid?journal
+  :uuid===journalPageA.uuid?journalPageA
+  :uuid===journalPageB.uuid?journalPageB:null;
+const fullItem={name:'Case note',uuid:'Item.caseNote',img:'icons/svg/book.svg',
+  system:{description:{value:'<p>@UUID[JournalEntry.caseOne]{Case file}</p>'}},
+  testUserPermission:()=>true};
+const textResult=await linkedJournalTextFromItem(fullItem,{resolve:resolveJournal,currentUser:game.user,viewerUsers:[]});
+assert.equal(textResult.links,1);
+assert.equal(textResult.imported,2);
+assert.ok(textResult.text.indexOf('First sentence')<textResult.text.indexOf(longBody));
+assert.ok(textResult.text.includes('Second page'));
+assert.ok(textResult.text.length>12050);
+assert.ok(!textResult.text.includes('<p>'));
+const pageResult=await linkedJournalTextFromItem({system:{description:'@UUID[JournalEntry.caseOne.JournalEntryPage.pageB]'}},
+  {resolve:resolveJournal,currentUser:game.user,viewerUsers:[]});
+assert.equal(pageResult.imported,1);
+assert.equal(pageResult.text,longBody);
+// Private page cannot be silently published; GM needs approval, non-GMs cannot publish it.
+journalPageB.testUserPermission=user=>user.id!=='u2';
+const secretResult=await linkedJournalTextFromItem(fullItem,{resolve:resolveJournal,currentUser:game.user,
+  viewerUsers:[game.users.get('u2')],confirmRestricted:async()=>false});
+assert.ok(secretResult.text.includes('First sentence'));
+assert.ok(!secretResult.text.includes(longBody));
+let confirmCount=0;
+const publishedResult=await linkedJournalTextFromItem(fullItem,{resolve:resolveJournal,currentUser:game.user,
+  viewerUsers:[game.users.get('u2')],confirmRestricted:async()=>{confirmCount++;return true;}});
+assert.equal(confirmCount,1);
+assert.ok(publishedResult.text.includes(longBody));
+const oldGM=game.user.isGM;game.user.isGM=false;
+const deniedResult=await linkedJournalTextFromItem(fullItem,{resolve:resolveJournal,currentUser:game.user,
+  viewerUsers:[game.users.get('u2')],confirmRestricted:async()=>{throw Error('should not ask');}});
+assert.ok(!deniedResult.text.includes(longBody));
+game.user.isGM=oldGM;
+journalPageB.testUserPermission=()=>true;
+TextEditor.getDragEventData=()=>({type:'Item',uuid:fullItem.uuid});
+globalThis.fromUuid=resolveJournal;
+const uuidResolver=globalThis.fromUuid;
+globalThis.fromUuid=async uuid=>uuid===fullItem.uuid?fullItem:uuidResolver(uuid);
+await BoardEditor.prototype.onDrop.call(editorStub,{preventDefault(){}});
+const journalCard=DBStore.cards(board).find(p=>p.name==='Case note');
+assert.ok(journalCard);
+assert.ok(DBStore.entry(journalCard).description.includes(longBody));
+assert.ok(DBStore.entry(journalCard).description.includes('First sentence'));
+
 console.log('SMOKE OK - boards, access, templates, CRUD, links, archive, notes, export/import');

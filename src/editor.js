@@ -1,5 +1,6 @@
 import {escapeHTML, safeImage, documentImagePath, clamp, ask, confirm, notifyError, downloadText, MOD, draggedDocumentUUID, showWindowCloseX, cardResizeDimensions, cardPinPosition, boardWindowPosition} from "./utils.js";
 import {DBStore} from "./store.js";
+import {linkedJournalTextFromItem} from "./journal-import.js";
 
 export const activeEditors = new Set();
 const possibleTypes = ["note","actor","item","journal","scene","image","hypothesis"];
@@ -146,7 +147,7 @@ export class BoardEditor extends foundry.applications.api.ApplicationV2 {
       <span class="db-pin"></span><div class="db-card-head" title="Перетащить"><i class="fa-solid fa-${type==="actor"?"user-secret":type==="item"?"box":type==="image"?"image":type==="journal"?"book":type==="scene"?"map":type==="hypothesis"?"lightbulb":"note-sticky"}"></i>
        <strong>${escapeHTML(page.name)}</strong>${d.sourceUuid?`<button type="button" class="db-source-button" data-action="source" data-id="${page.id}" title="Открыть источник"><i class="fa-solid fa-arrow-up-right-from-square"></i></button>`:""}</div>
       ${src?`<div class="db-card-image"><img src="${src}" alt="" loading="lazy" draggable="false"></div>`:""}
-      <div class="db-card-description">${escapeHTML(d.description||"")}</div>
+      <div class="db-card-description">${escapeHTML(String(d.description||"").slice(0,900))}${String(d.description||"").length>900?"...":""}</div>
       <div class="db-card-bottom">${tags}<span class="db-card-noteicon" title="Заметки"><i class="fa-solid fa-comment"></i></span></div>
       ${this.writable?'<span class="db-resize-handle" title="Изменить размер карточки" aria-label="Изменить размер"></span>':""}
       </article>`;
@@ -464,10 +465,35 @@ export class BoardEditor extends foundry.applications.api.ApplicationV2 {
       // not the original restricted document or hidden UUID.
       const shareImage=["Actor","Item"].includes(data.type) && !!safeImage(img);
       const pos=this.getCoords(event);
+      let description=allCanRead?"":"Публичное описание заполните вручную.";
+      if(data.type==="Item") {
+        const copied=await linkedJournalTextFromItem(doc,{
+          resolve:async uuid=>{
+            const linked=await fromUuid(uuid).catch(()=>null);
+            if(linked)return linked;
+            if(uuid.startsWith("JournalEntry.")) {
+              const key=uuid.slice("JournalEntry.".length);
+              return game.journal?.get(key)||game.journal?.contents?.find(j=>j.name===key)||null;
+            }
+            return null;
+          },
+          currentUser:game.user,viewerUsers:visibleUsers,
+          confirmRestricted:async count=>{
+            if(!game.user.isGM)return false;
+            return confirm("В связанных журналах есть текст, закрытый для некоторых участников доски ("+
+              count+" страниц). Опубликовать его полностью в описании улики?","Публикация закрытого журнала");
+          }
+        });
+        if(copied.imported) description=copied.text;
+        if(copied.links && !copied.imported)
+          ui.notifications.warn("Ссылка на журнал обнаружена, но доступного для публикации текста нет.");
+        else if(copied.skipped)
+          ui.notifications.warn("Некоторые страницы журнала пропущены: нет доступа или источник недоступен.");
+      }
       this.setSaving("saving");
       await DBStore.createCard(board,{title:doc.name,type:data.type.startsWith("Journal")?"journal":data.type.toLowerCase(),
         image:allCanRead||shareImage?img:"",sourceUuid:allCanRead?doc.uuid:null,
-        description:allCanRead?"":"Публичное описание заполните вручную.",x:pos.x,y:pos.y});
+        description,x:pos.x,y:pos.y});
       this.setSaving("saved");this.renderCanvas();
       if(!allCanRead) ui.notifications.info(shareImage
         ? "Изображение опубликовано на доске. Закрытый лист источника и ссылка на него остались недоступны игрокам."
